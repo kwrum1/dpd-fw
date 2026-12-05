@@ -1109,6 +1109,22 @@ static __always_inline int dpd_emit_cached(struct __sk_buff *skb, __u32 ifindex,
 		return TC_ACT_UNSPEC;
 	}
 
+	/* Lab variant: ppp/tun egress has no neighbour table. Pull the ingress
+	 * Ethernet header here (the only part redirect_neigh cannot cache) and
+	 * hand the L3 skb to ppp with bpf_redirect(). Fall through if the skb
+	 * cannot be pulled. */
+	if ((fflags & DPD_FLOW_F_L3OUT) &&
+	    !(fflags & (DPD_FLOW_F_DEV | DPD_FLOW_F_TAG))) {
+		if (bpf_skb_pull_data(skb, ETH_HLEN)) {
+			if (bpf_redirect(ifindex, 0) == TC_ACT_REDIRECT) {
+				DPD_INC(st, ST_REDIRECT_OK);
+				return TC_ACT_REDIRECT;
+			}
+			DPD_INC(st, ST_NEIGH_FAIL);
+			return TC_ACT_SHOT;
+		}
+	}
+
 	if (fflags & (DPD_FLOW_F_DEV | DPD_FLOW_F_NO_NEIGH)) {
 		if (bpf_redirect(ifindex, 0) == TC_ACT_REDIRECT) {
 			DPD_INC(st, ST_REDIRECT_OK);
