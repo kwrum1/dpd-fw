@@ -2557,8 +2557,52 @@ static int status_text(void)
 	return 0;
 }
 
+/* The kmod dataplane has no BPF maps: its counters live in /proc.  Report
+ * the same top-level keys the eBPF status JSON uses, so dpd-observe and the
+ * LuCI overview keep working without a separate code path. */
+static int kmod_status(int json)
+{
+	FILE *fp = fopen("/proc/net/dpd_kmod", "r");
+	char line[512];
+	unsigned long long lookups = 0, hits = 0, fast = 0, miss = 0;
+	int flows = 0, smax = 0, rate = 0;
+
+	if (!fp)
+		return 1;
+	while (fgets(line, sizeof(line), fp)) {
+		if (!strncmp(line, "total ", 6))
+			sscanf(line, "total lookups=%llu hits=%llu prime=%*llu fast=%llu miss=%llu",
+			       &lookups, &hits, &fast, &miss);
+		else if (!strncmp(line, "flows=", 6))
+			sscanf(line, "flows=%d shard_max=%u learn_rate=%u",
+			       &flows, &smax, &rate);
+	}
+	fclose(fp);
+	if (json) {
+		printf("{\"tool\":\"dpdctl\",\"backend\":\"kmod\","
+		       "\"attached\":true,\"loaded\":true,\"hooked\":1,"
+		       "\"mode\":\"kmod\",\"flows\":%d,\"shard_max\":%d,"
+		       "\"learn_rate\":%d,\"counters\":{\"lookups\":%llu,"
+		       "\"hits\":%llu,\"fast\":%llu,\"miss\":%llu}}\n",
+		       flows, smax, rate, lookups, hits, fast, miss);
+	} else {
+		printf("kmod: flows=%d shard_max=%d learn_rate=%d\n"
+		       "lookups=%llu hits=%llu fast=%llu miss=%llu\n",
+		       flows, smax, rate, lookups, hits, fast, miss);
+	}
+	return 0;
+}
+
 static int cmd_status(int argc, char **argv)
 {
+	if (access("/proc/net/dpd_kmod", R_OK) == 0) {
+		int json = 0;
+
+		for (int i = 0; i < argc; i++)
+			if (!strcmp(argv[i], "-j") || !strcmp(argv[i], "--json"))
+				json = 1;
+		return kmod_status(json);
+	}
 	for (int i = 0; i < argc; i++) {
 		if (!strcmp(argv[i], "-j") || !strcmp(argv[i], "--json"))
 			return status_json();
