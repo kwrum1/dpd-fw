@@ -1380,6 +1380,63 @@ static int delete_patterns(struct flow_match *m, int nm)
 	return 0;
 }
 
+/* The kmod dataplane exposes a small text control surface instead of BPF
+ * maps: "flush" or "delete <proto> <saddr> <sport> <daddr> <dport>".
+ * Keep the verb names aligned with the eBPF path so the same operator
+ * scripts work with either dataplane loaded. */
+static int kmod_proto(const char *s)
+{
+	if (!strcmp(s, "tcp"))
+		return 6;
+	if (!strcmp(s, "udp"))
+		return 17;
+	return atoi(s);
+}
+
+static int cmd_kmod(int argc, char **argv)
+{
+	char buf[192];
+	FILE *fp;
+	int n;
+
+	if (argc < 1)
+		goto usage;
+	if (!strcmp(argv[0], "flush")) {
+		n = snprintf(buf, sizeof(buf), "flush\n");
+	} else if (!strcmp(argv[0], "delete") && argc == 6) {
+		n = snprintf(buf, sizeof(buf), "delete %d %s %s %s %s\n",
+			     kmod_proto(argv[1]), argv[2], argv[3],
+			     argv[4], argv[5]);
+	} else {
+		goto usage;
+	}
+	fp = fopen("/proc/net/dpd_kmod", "w");
+	if (!fp) {
+		fprintf(stderr, "dpdctl: open /proc/net/dpd_kmod: %s\n",
+			strerror(errno));
+		return 1;
+	}
+	if (n < 0 || n >= (int)sizeof(buf) ||
+	    fwrite(buf, 1, (size_t)n, fp) != (size_t)n) {
+		fprintf(stderr, "dpdctl: write /proc/net/dpd_kmod: %s\n",
+			strerror(errno));
+		fclose(fp);
+		return 1;
+	}
+	if (fclose(fp) != 0) {
+		fprintf(stderr, "dpdctl: close /proc/net/dpd_kmod: %s\n",
+			strerror(errno));
+		return 1;
+	}
+	return 0;
+
+usage:
+	fprintf(stderr,
+		"usage: dpdctl kmod flush\n"
+		"       dpdctl kmod delete <proto|tcp|udp> <saddr> <sport> <daddr> <dport>\n");
+	return 1;
+}
+
 /* delete <if|any> <proto|any> <saddr|any> <sport|0> <daddr|any> <dport|0>
  * delete -f <file>   lines: <proto> <saddr> <sport> <daddr> <dport>
  * The -f mode is what dpdfwd uses: it batches conntrack destroys into one
@@ -2553,6 +2610,9 @@ static void usage(const char *argv0)
 		"  delete <if|any> <proto|any> <saddr|any> <sport|0> <daddr|any>\n"
 		"         <dport|0>        delete matching UFS entries (targeted\n"
 		"                          invalidation from a control-plane event)\n"
+		"  kmod flush              drop every learned dpd-kmod flow\n"
+		"  kmod delete <proto> <saddr> <sport> <daddr> <dport>\n"
+		"                          drop one dpd-kmod 5-tuple\n"
 		"  set policy <allow-all|vlans-only>\n"
 		"  bump                    move the flow-cache epoch (drop all cached\n"
 		"                          egress decisions without a map walk)\n"
@@ -2605,6 +2665,8 @@ int main(int argc, char **argv)
 		return cmd_class(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "delete"))
 		return cmd_delete(argc - 2, argv + 2);
+	if (!strcmp(argv[1], "kmod"))
+		return cmd_kmod(argc - 2, argv + 2);
 	if (!strcmp(argv[1], "version")) {
 		printf("dpdctl abi %d\n", DPD_ABI_VERSION);
 		return 0;
