@@ -50,11 +50,13 @@
 | 1G/64B，cake（生产默认 qdisc） | fw4 offload 173.1k pps | 337k pps | **+95%** |
 | 1G/64B，mq（8 个 fq 叶子） | fw4 offload 612.5k pps | 1.177M pps | **+92%** |
 | 1G/64B，mq vs stock fw4 | stock 670.6k pps | 1.177M pps | **+75.6%** |
+| 1G/64B，mq + r8 热流缓存 | fw4 offload 612.5k pps | **1.10–1.14M pps @ 9.7–11.7% CPU** | +80–86% |
+| 1G/64B，mq + per-queue cake | 单 cake 337k pps | **1.02–1.07M pps @ 19.5% CPU** | ~3x（保留 AQM） |
 | 10G/9000 MTU 单流 | fw4 9258 Mbit/s | 9365 Mbit/s | +1.2% |
 | PPPoE（发布镜像，20MB） | — | 355 MB/s，hits=2497 | — |
 | 第二 WAN（`wan_ifname2`，20MB） | — | 1.64 GB/s，hits=787 | — |
 
-- 快路径命中率 99.95%（4.07M hits / 2.06k miss），mq 下 DUT 仅 16.3% CPU；
+- 快路径命中率 99.95%；r7 mq 下 16.3% CPU，r8 热流缓存降到 9.7–11.7%（同 pps）；
 - 数据来自 10.1.18.131 的 QEMU/virtio 软件夹具（独立 netns，64 核宿主），
   为同负载/同 CPU 的相对值；绝对线速仍需硬件打流仪。
 
