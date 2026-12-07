@@ -1,6 +1,6 @@
 # DPD 加速系统（dpd-fw）
 
-**DPD = Dynamic Packet Datapath（动态报文数据面）。当前产品形态是一个通用内核模块 `dpd_kmod`：不依赖 XDP/AF_XDP/DPDK，不挂 TC/eBPF 快路径，任何普通 NIC 都能用。**
+**DPD = Dynamic Packet Datapath（动态报文数据面）。当前产品形态是一个通用内核模块 `dpd_kmod`：不依赖 XDP/AF_XDP/DPDK，不挂 TC 快路径，任何普通 NIC 都能用。**
 
 ## 1. 它是什么
 
@@ -41,10 +41,7 @@
 | `dpd-observe` / `luci-app-dpd` | 状态与 UI |
 | `router-qos` / `router-dns` / `router-tuning` | CAKE、SmartDNS、调优 |
 
-移除（旧 TC/eBPF 数据面，已不再随镜像发布）：
-`dpd-fastpath`、`einat-ebpf`、`dpd-einat-sync`、`dpd-napi`、`dpdfwd`、
-`router-acl`、`dpd-acl`、`luci-app-ebpf`、`dpd-mwan`。
-多 WAN 由 `wan_ifname2` + 标准策略路由实现。
+镜像只保留 DPD 数据面与控制面；NAT/防火墙归 fw4，多 WAN 由 `wan_ifname2` + 标准策略路由实现。
 
 ## 4. 性能提升（最终发布，2026-12-07）
 
