@@ -38,10 +38,10 @@
 | `kmod-dpd-kmod` | 内核快路径 |
 | `dpd-ctl` | `dpdctl` + 开机/热插拔加载脚本 |
 | `honk` / `dpd-honk` | 透明代理与编排（可选，默认关闭） |
-| `dpd-observe` / `luci-app-dpd` | 状态与 UI |
+| `dpd-wan` / `luci-app-dpd-wan` | 一键多 WAN（负载均衡 / 主备） |
 | `router-qos` / `router-dns` / `router-tuning` | CAKE、SmartDNS、调优 |
 
-镜像只保留 DPD 数据面与控制面；NAT/防火墙归 fw4，多 WAN 由 `wan_ifname2` + 标准策略路由实现。
+镜像只保留 DPD 数据面与控制面；NAT/防火墙归 fw4，多 WAN 由 `dpd-wan`/LuCI 一键配置（balance/failover），DPD 用 `wan_ifname2` 跟随。
 
 ## 4. 性能提升（最终发布，2026-12-07）
 
