@@ -72,8 +72,7 @@
   低端用 `router_qos.profile=mq` 或 `mqcake`。
 - 真实 PPPoE 上传：cake unlimited **310 Mbit/s、RTT +3 ms**；无 AQM 的 pfifo
   崩到 41 Mbit/s。r8 在真实 PPPoE/NAT 上 `cache_hit=129057/129121`（99.95%）。
-- 数据来自 10.1.18.131 的 QEMU/virtio 软件夹具（独立 netns，64 核宿主），
-  为同负载/同 CPU 的相对值；绝对线速仍需硬件打流仪。
+
 
 完整打流数据（qdisc 延迟、低端 2/4 核、r8 真实路径、PPPoE/MTU、分流）：
 [`docs/performance-2026-12-07.md`](docs/performance-2026-12-07.md)（也作为附件挂在两个 release 上）。
