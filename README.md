@@ -1,103 +1,80 @@
 # DPD 加速系统（dpd-fw）
 
-**DPD = Dynamic Packet Datapath（动态报文数据面）。**
+**DPD = Dynamic Packet Datapath（动态报文数据面）。当前产品形态是一个通用内核模块 `dpd_kmod`：不依赖 XDP/AF_XDP/DPDK，不挂 TC/eBPF 快路径，任何普通 NIC 都能用。**
 
+## 1. 它是什么
 
-## 1. 什么是 DPD 加速系统
-：
+- **按流加速**：每条流的前若干包走完整协议栈（conntrack/fw4/代理都看得到），
+  之后由 `NF_INET_POST_ROUTING` 从 conntrack 学习五元组与 NAT 绑定，
+  在 `NF_NETDEV_INGRESS` 上直接改写 NAT/TTL/校验和并 `dev_queue_xmit()`，
+  返回 `NF_STOLEN`。
+- **通用**：只用到驱动本来就会产生的 `skb`，没有 XDP/驱动/firmware 依赖；
+  x86 与 ARM 同一份代码。
+- **不接管策略**：NAT、防火墙、代理仍归 fw4 与 honk。DPD 只加速已经由它们
+  建立好的 IPv4 TCP/UDP 流；首个包永远走栈，策略判断一次不少。
 
-- **Dynamic（动态）**：加速不是全局开关，而是**按流**决定。每条流先由 Flow Manager
-  观察，达到阈值后才被数据面接管；链路、地址、路由、邻居变化会让整个流表失效重学，
-  流量特征变化时接管参数（priming、TTL、计数采样）会自动调整。
-- **Packet（报文）**：干活的单位是报文。在 `tc` ingress/egress 上直接查流缓存、
-  改写二层头、`bpf_redirect` 发出去，不经过 netfilter、路由、qdisc 的慢路径。
-- **Datapath（数据面）**：它是一条**旁路数据面**，不是新的协议栈。没命中、没学会、
-  被门禁拦下的报文原样交回内核协议栈，行为与没有 DPD 时一致。
-
-合起来就是：**一张会自己学习和失效的报文级转发快路径**。所以叫动态报文数据面，
-简称 DPD；加上固件/打包这一层，就是 DPD 加速系统。
-
-## 2. 它解决什么问题
-
-OpenWrt 的转发默认走完整协议栈：netfilter/conntrack → 路由 → 邻居 → qdisc。
-家宽到千兆以后，这条路径的每包开销开始压在软中断上，而且它和透明代理、硬件卸载
-互相抢流。
-
-DPD 的做法是把**已经确认的流**记下来，下一个包直接转发：
+## 2. 架构
 
 ```
-第一个包（或前 N 个） → 协议栈照常处理（conntrack/防火墙/代理都看得到）
-       ↓ Flow Manager 学习、门禁检查
-后续报文 → TC eBPF 查流缓存 → 直接改写 + redirect（不再进协议栈）
+控制面   /etc/config/dpd_kmod + /etc/init.d/dpd-kmod + iface hotplug
+         dpdctl（status/flush/delete；/proc/net/dpd_kmod）
+数据面   dpd_kmod.ko
+         NF_INET_POST_ROUTING  → 从 conntrack 学习 original/reply + NAT 绑定
+         NF_NETDEV_INGRESS     → 命中后 inline NAT + TTL + checksum，直接发送
+策略面   fw4（NAT/防火墙）、honk（透明代理）、mwan/策略路由
 ```
 
-这样防火墙、NAT、代理的策略判断一次都不少，但只发生在流的开头。
+流表按 CPU 分片、每核独立查询；一条流会写入所有 CPU 分片（RSS 迁移安全）。
+每个分片有按 RAM 自适应的硬上限、最老条目淘汰和学习限速，SYN/UDP 洪水下
+内存有界。模块参数：`lan_ifnames`、`wan_ifname`、`wan_ifname2`、
+`dpd_prime`、`dpd_slow_mark`、`dpd_shard_max`、`dpd_learn_rate`。
 
-## 3. 组成
+## 3. 镜像内容
 
-```
-┌──────────────────────────── 控制面 ────────────────────────────┐
-│ dpdfwd       流生命周期、ctnetlink、自动调参、epoch、插件宿主  │
-│ dpdctl       map / 流表 / 本地地址 / NAT 绑定的命令行           │
-│ dpd-napi     NAPI / IRQ / GRO / RPS / XPS / qdisc 调优          │
-│ LuCI         状态、简易防火墙、多 WAN、NAPI/DPD 页面            │
-└───────────────────────────────┬────────────────────────────────┘
-                                │ pinned BPF maps
-┌───────────────────────────────┴────────────────────────────────┐
-│ TC eBPF 数据面（bpf/core/src/dpd_fastpath.bpf.c）               │
-│  classifier/l2   LAN 入口（br-lan / 网桥端口）                  │
-│  classifier/l3   WAN 入口（pppoe-wan，downlink=1）              │
-│  classifier/nat  WAN ingress（DPD 自有 NAT 时的 DNAT）          │
-│  classifier/egress  WAN egress（DPD 自有 NAT 时的 SNAT）        │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-插件：`dpd-honk`（honk 生命周期与门禁）、`dpd-einat`（NAT 绑定同步）、
-`dpd-acl`、`dpd-qos`、`dpd-mwan`、`dpd-observe`。
-
-## 4. 它不是什么
-
-- 不是 XDP/AF_XDP/DPDK，也不接管驱动：只用 `tc` 钩子，x86 和 ARM 用原厂驱动就能跑。
-- 不是第二个防火墙、第二个 NAT（默认 NAT 归 einat）、第二个 flowtable。
-- 不替代 PPE/NSS/HNAT：同一**条**流不会被两层同时加速，DPD 只接硬件接不住的那部分。
-- 不是透明代理：代理归 honk，DPD 只负责把 honk 放行的 direct 流转发掉。
-
-## 5. 数据从哪来、到哪去
-
-- NAT：默认由 **einat**（TC eBPF full-cone NAT）拥有，DPD 只加速它已经正确 NAT 的流；
-  einat 绑定与反查必须一致，否则不学习（`nat_gone`）。
-- 代理：honk 在 LAN TCX 上做分流，direct 流以 `TC_ACT_UNSPEC` 交回经典 TC 链，
-  DPD 就在这条链上接管；proxy/block 仍是终态。
-- 硬件：PPE/NSS 卸载后的报文不进 TC，DPD 看不到也不抢。
-
-## 6. 包
+保留：
 
 | 包 | 作用 |
 |---|---|
-| `dpd-fastpath` | UFS 流缓存 + `dpdctl` + BPF 对象 |
-| `dpdfwd` | Flow Manager（控制面，不碰报文） |
-| `dpd-napi` | NAPI/IRQ/GRO/RSS/qdisc 调优 |
-| `dpd-einat` | full-cone NAT 绑定与 EIF |
-| `dpd-honk` | honk 生命周期与门禁 |
-| `dpd-acl` / `dpd-qos` / `dpd-mwan` / `dpd-observe` | 策略、QoS、多 WAN、可观测性 |
-| `luci-app-dpd` | 状态与插件页面 |
+| `kmod-dpd-kmod` | 内核快路径 |
+| `dpd-ctl` | `dpdctl` + 开机/热插拔加载脚本 |
+| `honk` / `dpd-honk` | 透明代理与编排（可选，默认关闭） |
+| `dpd-observe` / `luci-app-dpd` | 状态与 UI |
+| `router-qos` / `router-dns` / `router-tuning` | CAKE、SmartDNS、调优 |
 
-## 7. 构建与发布
+移除（旧 TC/eBPF 数据面，已不再随镜像发布）：
+`dpd-fastpath`、`einat-ebpf`、`dpd-einat-sync`、`dpd-napi`、`dpdfwd`、
+`router-acl`、`dpd-acl`、`luci-app-ebpf`、`dpd-mwan`。
+多 WAN 由 `wan_ifname2` + 标准策略路由实现。
 
-- 源码：`bpf/core`（BPF + dpdctl）、`userspace/*`、`openwrt/*`、`plugins/*`。
-- CI（本仓库）：`lint`（BPF/dpdctl 编译、ABI、shell）、`sdk`（用官方 OpenWrt SDK
-  出 `dpdfwd / dpd-fastpath / dpd-napi / luci-app-ebpf` 的 apk，不需要整镜像）、
-  `einat`（full-cone NAT 二进制）、`honk-core`（direct 流回调经典 TC 链的 honk core）、
-  `upstream`（补丁锚点）、`auto-clean`（03:00 清 artifacts 后重建）。
-- 固件镜像由 `kwrum1/ebpf-honk-ImmortalWRT-CI` 构建，只从这里下载
-  `core-p1` 和 `einat-p2` 两个固定 tag 的产物；IPQ/MTK 镜像完全不依赖本仓库。
+## 4. 性能提升（最终发布，2026-12-07）
 
-## 8. 文档
+| 场景 | 基线 | dpd-kmod | 提升 |
+|---|---:|---:|---:|
+| 1G/64B，cake（生产默认 qdisc） | fw4 offload 173.1k pps | 337k pps | **+95%** |
+| 1G/64B，mq（8 个 fq 叶子） | fw4 offload 612.5k pps | 1.177M pps | **+92%** |
+| 1G/64B，mq vs stock fw4 | stock 670.6k pps | 1.177M pps | **+75.6%** |
+| 10G/9000 MTU 单流 | fw4 9258 Mbit/s | 9365 Mbit/s | +1.2% |
+| PPPoE（发布镜像，20MB） | — | 355 MB/s，hits=2497 | — |
+| 第二 WAN（`wan_ifname2`，20MB） | — | 1.64 GB/s，hits=787 | — |
 
-- [DPD-FW 技术说明（中文）](docs/DPD-GUIDE.zh-CN.md) /
-  [Technical Guide (English)](docs/DPD-GUIDE.en.md)：架构、包路径、流生命周期、
-  NAT 归属、与 honk/PPE 共存、NAPI、可观测性。
-- [ARCHITECTURE.md](docs/ARCHITECTURE.md)：早期设计笔记。
-- [OPERATIONS.md](docs/OPERATIONS.md)：运维手册。
-- [einat/README.md](einat/README.md)：随 DPD 发布的 full-cone NAT 二进制。
-- [honk/README.md](honk/README.md)：honk p1 core（direct 流交还经典 TC 链）。
+- 快路径命中率 99.95%（4.07M hits / 2.06k miss），mq 下 DUT 仅 16.3% CPU；
+- 数据来自 10.1.18.131 的 QEMU/virtio 软件夹具（独立 netns，64 核宿主），
+  为同负载/同 CPU 的相对值；绝对线速仍需硬件打流仪。
+
+## 5. 构建与发布
+
+固件构建在 **[kwrum1/ebpf-honk-ImmortalWRT-CI](https://github.com/kwrum1/ebpf-honk-ImmortalWRT-CI)**
+（`EBPF-WRT-ALL`）：X86 / ROCKCHIP，源码为 VIKINGYFY/immortalwrt@owrt，
+本仓库的 `packaging/` 提供 dpd-ctl 的源码与文件，CI 在构建前拉取。
+
+最新发布：
+
+- X86：`dpd-fw-wrt-X86-26.12.07-03.52.34`（实机全矩阵验收）
+- ROCKCHIP：`dpd-fw-wrt-ROCKCHIP-26.12.07-03.53.02`（manifest 核验；实验室无目标硬件）
+
+## 6. 验证范围
+
+- X86 发布镜像：开机自动加载、UI 登录、WAN1/WAN2/PPPoE、NAT/加速、
+  防火墙、DNS、honk 启动与管理可达全部通过；
+- ROCKCHIP：仅 manifest 核验，无实机启动；
+- honk 默认关闭：启用时代理接管流量，kmod 不再加速这些流（预期取舍）。
