@@ -54,6 +54,7 @@
 | 1G/64B，mq + per-queue cake | 单 cake 337k pps | **1.02–1.07M pps @ 19.5% CPU** | ~3x（保留 AQM） |
 | 10G/9000 MTU 单流 | fw4 9258 Mbit/s | 9365 Mbit/s | +1.2% |
 | PPPoE（发布镜像，20MB） | — | 355 MB/s，hits=2497 | — |
+| 真实 PPPoE 拨号（10.1.18.0/24 池） | — | **10.1.18.240/.241，MTU 1492，1464B DF 通、1465B 不通，MSS 1440，30MB TCP 536 Mbit/s** | — |
 | 第二 WAN（`wan_ifname2`，20MB） | — | 1.64 GB/s，hits=787 | — |
 
 - 快路径命中率 99.95%；r7 mq 下 16.3% CPU，r8 热流缓存降到 9.7–11.7%（同 pps）；
